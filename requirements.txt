@@ -1,0 +1,23 @@
+# Tata Play Capstone - Required Packages
+# These packages are needed for the project to run
+# Data manipulation and analysis
+pandas==3.1.1
+
+# Machine learning
+scikit-learn==1.9.1
+numpy==2.4.6
+
+# Modeling and statistics
+joblib==1.6.0
+
+# Policy RAG - ChromaDB with built-in ONNXMiniLM_L6_V2 embedding
+chromadb==1.5.9
+
+# Pydantic for ticket field validation (subscriber_id TP\d{5}, category, urgency, wants_refund)
+pydantic==2.14.4
+
+# langchain-core for RAG prompt functionality
+langchain-core==1.8.4
+
+# Note: generate_data.py uses only Python standard library (csv, math, os, random, datetime)
+# mock_llm.py uses only Python standard library (json, math, re, zlib)

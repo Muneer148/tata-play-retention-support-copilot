@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+*.env.local
+*.env.*.local
+/.venv
+/.env
+
+# OS temporary files
+Thumbs.db
+Desktop.ini
+
+# Project-specific generated / temporary dirs
+.venv*/
+graphify-out/
+memory/
