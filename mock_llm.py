@@ -55,7 +55,7 @@ def _keyword_label(text):
     for lab in LABELS:                                   # fixed order: billing, signal, plan_change, cancellation
         if KW[lab] & w:
             return lab, sorted(KW[lab] & w)[0]
-    return "billing", "the issue"
+    return "unknown", "no recognized category keyword"
 
 
 def _classify(system, user):
@@ -72,7 +72,7 @@ def _classify(system, user):
             if w in seen and len(seen[w]) == 1:
                 score[next(iter(seen[w]))] = score.get(next(iter(seen[w])), 0) + 2.0
     best = max(LABELS, key=lambda lab: (score[lab], -LABELS.index(lab)))      # ties go to the earlier label in LABELS
-    lab = best if score[best] > 0 else "billing"
+    lab = best if score[best] > 0 else "unknown"
     if re.search(r"only the label", system, re.I):
         return lab
     return f"This looks like a {lab.replace('_', ' ')} ticket because the customer mentions {first_kw[lab]}."

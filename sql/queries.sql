@@ -33,7 +33,7 @@ LIMIT 10;
 -- Q4: Average recharges per subscriber
 SELECT COUNT(DISTINCT subscriber_id) AS total_subscribers,
        COUNT(DISTINCT recharge_id) AS total_recharges,
-       ROUND(COUNT(DISTINCT recharge_id) / COUNT(DISTINCT subscriber_id), 2) AS avg_recharges_per_subscriber
+       ROUND(1.0 * COUNT(DISTINCT recharge_id) / NULLIF(COUNT(DISTINCT subscriber_id), 0), 2) AS avg_recharges_per_subscriber
 FROM recharges;
 
 -- Q5: Churned subscribers with failed recharges
@@ -57,6 +57,8 @@ SELECT s.subscriber_id,
 FROM subscribers s
 JOIN recharges r ON s.subscriber_id = r.subscriber_id
 WHERE r.status = 'failed'
+  AND r.recharge_date >= '2025-10-01'
+  AND r.recharge_date <= '2026-03-31'
 GROUP BY s.subscriber_id, s.plan_id, s.tenure_months, s.city
 HAVING COUNT(r.recharge_id) >= 3
 ORDER BY failed_recharges_6m DESC, tenure_months ASC;
@@ -64,7 +66,7 @@ ORDER BY failed_recharges_6m DESC, tenure_months ASC;
 -- Part B: Churn Prediction SQL (feature extraction for model training)
 -- ==================================================================
 
--- Q7: Feature view for churn model (leakage-safe)
+-- Q7: Subscriber feature summary for SQL business analysis
 CREATE VIEW vw_churn_features AS
 SELECT s.subscriber_id,
        s.plan_id,
@@ -80,19 +82,20 @@ SELECT s.subscriber_id,
        s.support_calls_90d,
        s.city,
        s.churned,
-       r.recharge_count AS total_recharges,
-       COALESCE(SUM(CASE WHEN r.status = 'success' THEN r.amount_inr ELSE 0 END), 0) AS total_spent
+       COALESCE(r.recharge_count, 0) AS total_recharges,
+       COALESCE(r.success_count, 0) AS successful_recharges,
+       COALESCE(r.total_spent, 0) AS total_spent
 FROM subscribers s
 LEFT JOIN (
     SELECT subscriber_id,
            COUNT(*) AS recharge_count,
-           SUM(amount_inr) AS total_amount,
-           SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success_count
+           SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success_count,
+           SUM(CASE WHEN status = 'success' THEN amount_inr ELSE 0 END) AS total_spent
     FROM recharges
     GROUP BY subscriber_id
 ) r ON s.subscriber_id = r.subscriber_id;
 
--- Q8: High-risk subscriber identification (for retention targeting)
+-- Q8: Retention risk groups using observable subscriber information
 CREATE VIEW vw_retention_targets AS
 SELECT subscriber_id,
        plan_id,
@@ -109,44 +112,23 @@ SELECT subscriber_id,
            WHEN support_calls_90d >= 3 THEN 'medium-risk'
            ELSE 'low-risk'
        END AS risk_category
-FROM subscribers s
-LEFT JOIN vw_churn_features f ON s.subscriber_id = f.subscriber_id;
+FROM vw_churn_features;
 
--- Part C: Segmentation SQL
--- =======================
-
--- Q9: Cluster assignment for segmentation
-SELECT subscriber_id,
-       cluster,
-       risk_band,
-       CASE
-           WHEN risk_band = 'High' THEN 'Urgent retention needed'
-           WHEN risk_band = 'Medium' THEN 'Monitor and offer add-on'
-           ELSE 'Standard monitoring'
-       END AS action_priority
-FROM (
-    SELECT s.subscriber_id,
-           s.tenure_months,
-           s.monthly_recharge_inr,
-           s.hours_watched_per_week,
-           k.cluster,
-           k.risk_band
-    FROM subscribers s
-    JOIN (
-        SELECT subscriber_id,
-               cluster_id,
-               risk_band
-        FROM segment_assignment
-    ) k ON s.subscriber_id = k.subscriber_id
-) sub_clusters;
+-- Q9: Retention target summary (uses views created above)
+SELECT risk_category,
+       COUNT(*) AS subscriber_count,
+       ROUND(AVG(support_calls_90d), 2) AS avg_support_calls
+FROM vw_retention_targets
+GROUP BY risk_category
+ORDER BY subscriber_count DESC;
 
 -- Part D: Support Copilot SQL
 -- ==========================
 
--- Q10: Ticket categories and urgency levels
+-- Q10: Ticket category distribution
+-- The tickets table is populated from data/raw/tickets.csv by Part A.
 SELECT true_category,
-       COUNT(*) AS ticket_count,
-       AVG(urgency) AS avg_urgency
+       COUNT(*) AS ticket_count
 FROM tickets
 GROUP BY true_category
 ORDER BY true_category;

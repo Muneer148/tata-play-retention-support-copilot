@@ -112,13 +112,13 @@ def clean_subscribers():
     invalid_payments = detect_invalid_values(rows, "payment_mode", lambda v: v in valid_payments)
     print(f"Invalid payment mode entries: {len(invalid_payments)}")
 
-    # Clean: remove age invalid entries, normalize city names
+    # Clean: blank invalid age/payment values and normalize city names
     cleaned = []
     seen_ids = set()
     for row in rows:
         # Skip if subscriber_id already seen (remove exact dups)
         sid = row.get("subscriber_id", "").strip()
-        if sid in seen_ids:
+        if not sid or sid in seen_ids:
             continue
         seen_ids.add(sid)
 
@@ -136,6 +136,15 @@ def clean_subscribers():
         }
         city = city_alt_map.get(city, city)
 
+        # Normalize invalid values to blanks so downstream imputers can handle them.
+        age = row.get("age", "").strip()
+        if not valid_age(age):
+            age = ""
+
+        payment = row.get("payment_mode", "").strip()
+        payment_lookup = {value.casefold(): value for value in valid_payments}
+        payment = payment_lookup.get(payment.casefold(), "")
+
         # Normalize auto_renew
         auto = row.get("auto_renew", "").strip()
         auto = auto.capitalize() if auto else ""
@@ -145,8 +154,8 @@ def clean_subscribers():
             city,
             row.get("plan_id", "").strip(),
             row.get("tenure_months", "").strip(),
-            row.get("age", "").strip(),
-            row.get("payment_mode", "").strip(),
+            age,
+            payment,
             auto,
             row.get("add_on_count", "").strip(),
             row.get("monthly_recharge_inr", "").strip(),
@@ -228,7 +237,7 @@ def clean_plans():
     return read_csv("plans.csv")
 
 
-def create_sqlite_db(cleaned_subscribers, cleaned_recharges):
+def create_sqlite_db(cleaned_subscribers, cleaned_recharges, tickets=None):
     """Create SQLite database from cleaned data."""
     db_path = os.path.join(BASE_DIR, "data", "tataplay.db")
     if os.path.exists(db_path):
@@ -271,6 +280,15 @@ def create_sqlite_db(cleaned_subscribers, cleaned_recharges):
         )
     """)
 
+    cursor.execute("""
+        CREATE TABLE tickets (
+            ticket_id TEXT PRIMARY KEY,
+            subscriber_id TEXT,
+            text TEXT NOT NULL,
+            true_category TEXT NOT NULL
+        )
+    """)
+
     # Insert subscribers
     for row in cleaned_subscribers:
         try:
@@ -282,8 +300,8 @@ def create_sqlite_db(cleaned_subscribers, cleaned_recharges):
                  support_calls_90d, closure_request_logged, next_cycle_recharge_inr, churned)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, row)
-        except Exception as e:
-            print(f"Error inserting subscriber {row[0]}: {e}")
+        except sqlite3.Error as e:
+            raise RuntimeError(f"Could not insert subscriber {row[0]} into SQLite: {e}") from e
 
     # Insert recharges
     for row in cleaned_recharges:
@@ -293,8 +311,18 @@ def create_sqlite_db(cleaned_subscribers, cleaned_recharges):
                 (recharge_id, subscriber_id, recharge_date, amount_inr, status, channel)
                 VALUES (?, ?, ?, ?, ?, ?)
             """, row)
-        except Exception as e:
-            print(f"Error inserting recharge {row[0]}: {e}")
+        except sqlite3.Error as e:
+            raise RuntimeError(f"Could not insert recharge {row[0]} into SQLite: {e}") from e
+
+    # Load source tickets so the Part D SQL analysis query is runnable.
+    for row in tickets or []:
+        try:
+            cursor.execute(
+                "INSERT OR REPLACE INTO tickets (ticket_id, subscriber_id, text, true_category) VALUES (?, ?, ?, ?)",
+                [row.get("ticket_id"), row.get("subscriber_id"), row.get("text"), row.get("true_category")]
+            )
+        except sqlite3.Error as e:
+            raise RuntimeError(f"Could not insert ticket {row.get('ticket_id')}: {e}") from e
 
     conn.commit()
 
@@ -372,7 +400,7 @@ def sql_queries():
         "Q4: Average recharges per subscriber": """
             SELECT COUNT(DISTINCT subscriber_id) AS total_subs,
                    COUNT(DISTINCT recharge_id) AS total_recharges,
-                   ROUND(COUNT(DISTINCT recharge_id) / COUNT(DISTINCT subscriber_id), 2) AS avg_recharges_per_sub
+                   ROUND(1.0 * COUNT(DISTINCT recharge_id) / NULLIF(COUNT(DISTINCT subscriber_id), 0), 2) AS avg_recharges_per_sub
             FROM recharges
         """,
         "Q5: Churned subscribers with failed recharges": """
@@ -434,7 +462,8 @@ def part_a_run():
 
     # Create SQLite database
     print("\n--- Creating SQLite Database ---")
-    create_sqlite_db(subs, rech)
+    ticket_rows = read_csv("tickets.csv") if os.path.exists(os.path.join(RAW_DIR, "tickets.csv")) else []
+    create_sqlite_db(subs, rech, ticket_rows)
 
     # Run SQL queries
     print("\n--- SQL Business Queries ---")
