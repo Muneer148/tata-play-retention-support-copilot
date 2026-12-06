@@ -5,6 +5,8 @@ Run from the repository root with:
 """
 
 import unittest
+import sqlite3
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -70,6 +72,42 @@ class ClassificationFallbackTests(unittest.TestCase):
             "The customer has a question about something unrelated."
         )
         self.assertEqual(result, "unknown")
+
+
+class SQLScriptTests(unittest.TestCase):
+    def test_queries_sql_executes_against_project_schema(self):
+        connection = sqlite3.connect(":memory:")
+        try:
+            connection.execute("""
+                CREATE TABLE subscribers (
+                    subscriber_id TEXT PRIMARY KEY, city TEXT, plan_id TEXT,
+                    tenure_months INTEGER, age INTEGER, payment_mode TEXT,
+                    auto_renew TEXT, add_on_count INTEGER, monthly_recharge_inr REAL,
+                    hours_watched_per_week REAL, hd_hours_per_week REAL,
+                    sports_hours_per_week REAL, channels_watched INTEGER,
+                    support_calls_90d INTEGER, closure_request_logged TEXT,
+                    next_cycle_recharge_inr REAL, churned INTEGER
+                )
+            """)
+            connection.execute("""
+                CREATE TABLE recharges (
+                    recharge_id TEXT PRIMARY KEY, subscriber_id TEXT,
+                    recharge_date TEXT, amount_inr REAL, status TEXT, channel TEXT
+                )
+            """)
+            connection.execute("""
+                CREATE TABLE tickets (
+                    ticket_id TEXT PRIMARY KEY, subscriber_id TEXT,
+                    text TEXT, true_category TEXT
+                )
+            """)
+            script_path = Path(__file__).resolve().parents[1] / "sql" / "queries.sql"
+            connection.executescript(script_path.read_text(encoding="utf-8"))
+            self.assertIsNotNone(connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='view' AND name='vw_retention_targets'"
+            ).fetchone())
+        finally:
+            connection.close()
 
 
 if __name__ == "__main__":
