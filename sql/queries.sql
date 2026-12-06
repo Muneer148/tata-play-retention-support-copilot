@@ -30,11 +30,12 @@ WHERE churned = 1
 ORDER BY tenure_months ASC
 LIMIT 10;
 
--- Q4: Average recharges per subscriber
-SELECT COUNT(DISTINCT subscriber_id) AS total_subscribers,
-       COUNT(DISTINCT recharge_id) AS total_recharges,
-       ROUND(1.0 * COUNT(DISTINCT recharge_id) / NULLIF(COUNT(DISTINCT subscriber_id), 0), 2) AS avg_recharges_per_subscriber
-FROM recharges;
+-- Q4: Average recharges per subscriber (including subscribers with zero recharges)
+SELECT COUNT(DISTINCT s.subscriber_id) AS total_subscribers,
+       COUNT(DISTINCT r.recharge_id) AS total_recharges,
+       ROUND(1.0 * COUNT(DISTINCT r.recharge_id) / NULLIF(COUNT(DISTINCT s.subscriber_id), 0), 2) AS avg_recharges_per_subscriber
+FROM subscribers s
+LEFT JOIN recharges r ON s.subscriber_id = r.subscriber_id;
 
 -- Q5: Churned subscribers with failed recharges
 SELECT s.subscriber_id,
