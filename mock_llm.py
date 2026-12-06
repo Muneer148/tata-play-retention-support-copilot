@@ -75,6 +75,8 @@ def _classify(system, user):
     lab = best if score[best] > 0 else "unknown"
     if re.search(r"only the label", system, re.I):
         return lab
+    if lab == "unknown":
+        return "This ticket does not contain enough information to assign a supported category."
     return f"This looks like a {lab.replace('_', ' ')} ticket because the customer mentions {first_kw[lab]}."
 
 
