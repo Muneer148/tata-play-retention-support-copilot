@@ -112,6 +112,14 @@ class SQLScriptTests(unittest.TestCase):
                     text TEXT, true_category TEXT
                 )
             """)
+            connection.executemany(
+                "INSERT INTO subscribers (subscriber_id) VALUES (?)",
+                [("TP00001",), ("TP00002",)]
+            )
+            connection.execute(
+                "INSERT INTO recharges (recharge_id, subscriber_id) VALUES (?, ?)",
+                ("R00001", "TP00001")
+            )
             script_path = Path(__file__).resolve().parents[1] / "sql" / "queries.sql"
             connection.executescript(script_path.read_text(encoding="utf-8"))
             q4 = connection.execute("""
@@ -122,7 +130,7 @@ class SQLScriptTests(unittest.TestCase):
                 FROM subscribers s
                 LEFT JOIN recharges r ON s.subscriber_id = r.subscriber_id
             """).fetchone()
-            self.assertEqual(q4, (0, 0, None))
+            self.assertEqual(q4, (2, 1, 0.5))
             self.assertIsNotNone(connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='view' AND name='vw_retention_targets'"
             ).fetchone())
