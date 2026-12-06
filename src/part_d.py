@@ -40,7 +40,7 @@ CLEAN_DIR = os.path.join(BASE_DIR, "data", "clean")
 POL_DIR = os.path.join(BASE_DIR, "data", "policies")  # Corrected: data/policies/ not data/raw/policies/
 OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
 
-LABELS = ["billing", "signal", "plan_change", "cancellation"]
+LABELS = ["billing", "signal", "plan_change", "cancellation", "unknown"]
 KW = {
     "billing": {"charged", "deducted", "payment", "bill", "refund", "recharge", "money", "amount"},
     "signal": {"signal", "picture", "freezing", "pixelation", "screen", "channels", "box"},
@@ -64,9 +64,9 @@ def _stems(t):
 def _keyword_label(text):
     w = _words(text)
     for lab in LABELS:
-        if KW[lab] & w:
+        if lab in KW and KW[lab] & w:
             return lab, sorted(KW[lab] & w)[0]
-    return "billing", "the issue"
+    return "unknown", "no recognized category keyword"
 
 
 def _classify(system, user):
@@ -86,10 +86,12 @@ def _classify(system, user):
                 score[next(iter(seen[w]))] = score.get(next(iter(seen[w])), 0) + 2.0
 
     best = max(LABELS, key=lambda lab: (score[lab], -LABELS.index(lab)))
-    lab = best if score[best] > 0 else "billing"
+    lab = best if score[best] > 0 else "unknown"
 
     if re.search(r"only the label", system, re.I):
         return lab
+    if lab == "unknown":
+        return "This ticket does not contain enough information to assign a supported category."
     return f"This looks like a {lab.replace('_', ' ')} ticket because the customer mentions {first_kw[lab]}."
 
 
@@ -476,7 +478,9 @@ class MockLLMClient:
                 content = resp.json()["choices"][0]["message"]["content"]
                 # Extract normalized category from response
                 for label in LABELS:
-                    if label.replace('_', ' ') in content.lower():
+                    if label == "unknown" and re.search(r"\\bunknown\\b|does not contain enough information", content, re.I):
+                        return "unknown"
+                    if label != "unknown" and label.replace('_', ' ') in content.lower():
                         return label
                 # No valid category found - return error marker instead of fallback
                 return f"Classification error: Unrecognized category in response: {content[:100]}"
