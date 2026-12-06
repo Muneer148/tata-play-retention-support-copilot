@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from mock_llm import _classify, _keyword_label
+from src.part_d import MockLLMClient
 from src.part_c import (
     predict_next_recharge,
     revenue_at_risk,
@@ -72,6 +73,16 @@ class ClassificationFallbackTests(unittest.TestCase):
             "The customer has a question about something unrelated."
         )
         self.assertEqual(result, "unknown")
+
+    def test_batch_classifier_handles_unrecognized_ticket(self):
+        client = MockLLMClient()
+        result = client.classify_ticket("The customer has a question about something unrelated.")
+        self.assertEqual(result, "unknown")
+
+    def test_ticket_extractor_preserves_unknown_category(self):
+        client = MockLLMClient()
+        result = client.extract_ticket_fields("The customer has a question about something unrelated.")
+        self.assertEqual(result["category"], "unknown")
 
 
 class SQLScriptTests(unittest.TestCase):
