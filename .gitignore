@@ -1,5 +1,6 @@
 # Python
 .venv/
+.venv*/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -14,6 +15,15 @@ Thumbs.db
 Desktop.ini
 
 # Project-specific generated / temporary dirs
-.venv*/
 graphify-out/
 memory/
+outputs/
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local Claude settings
+.claude/settings.local.json

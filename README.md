@@ -96,8 +96,8 @@ The database includes views for:
 ### Evaluation Metrics (held-out test set)
 | Model | Precision | Recall | F1 | ROC-AUC |
 |-------|-----------|--------|-----|---------|
-| Logistic Regression | ~0.7xx | ~0.7xx | ~0.7xx | ~0.7xx |
-| Random Forest | ~0.7xx | ~0.7xx | ~0.7xx | ~0.7xx |
+| Logistic Regression | 0.5946 | 0.6408 | 0.6168 | 0.8678 |
+| Random Forest | 0.5312 | 0.6602 | 0.5887 | 0.8624 |
 
 ### Threshold Selection
 - Threshold selected by maximizing F1 score on held-out test set
@@ -118,16 +118,13 @@ The database includes views for:
 - **Features**: `tenure_months`, `hours_watched_per_week`, `monthly_recharge_inr`
 - **Standardization**: StandardScaler fit on training data
 - **Optimal K**: Selected by silhouette score (K range 2–8)
-- **Typimal K**: 4–5 clusters based on silhouette analysis
+- **Optimal K**: 2 (silhouette score: 0.4199)
 
-### Cluster Profiles (example names and characteristics)
+### Cluster Profiles (actual names and characteristics for K=2)
 | Cluster | Name | Size | Avg Tenure (mo) | Avg Monthly Revenue (INR) | Avg Hours/week | Churn Rate |
 |---------|------|------|-----------------|---------------------------|----------------|------------|
-| 0 | New Subscribers | ~20% | 2–3 | ~200 | 5–10 | ~5% |
-| 1 | Engaged Mid-Term | ~20% | 6–12 | ~400 | 20–30 | ~8% |
-| 2 | Loyal Power Users | ~25% | 24–36 | ~600 | 40+ | ~3% |
-| 3 | Churning Long-Term | ~15% | 12–24 | ~450 | 15–25 | ~20% |
-| 4 | At-Risk Mid-Term | ~20% | 6–12 | ~350 | 10–20 | ~12% |
+| 0 | Loyal Light Users | 37.0% | 34.5 | 792 | 28.9 | 11.9% |
+| 1 | Churning Long-Term | 63.0% | 15.4 | 420 | 12.1 | 27.0% |
 
 ### Revenue at Risk Estimation
 - **Total monthly revenue**: Sum of all subscribers' monthly recharge amounts
@@ -161,8 +158,8 @@ The database includes views for:
    - Invalid output handling: retry counter, zlib-based slip types (0=high urgency, 1=wrong category, 2=invalid JSON)
 
 4. **Policy Retrieval and Grounded RAG Assistant**
-   - ChromaDB + all-MiniLM-L6-v2 embedding model for vector policy retrieval (optional, subject to compatibility)
-   - Local policy document matching as fallback
+   - ChromaDB + all-MiniLM-L6-v2 embedding model for vector policy retrieval (optional, requires `chromadb` and `sentence-transformers` packages)
+   - Local TF-IDF-style policy document matching as fallback (active when optional dependencies unavailable)
    - Explicit abstention when retrieved policies don't support the answer
    - Grounded answers cite source policy documents
 
@@ -173,9 +170,9 @@ The database includes views for:
 
 ### Policy Retrieval and RAG
 - Policy documents stored in `data/raw/policies/*.txt`
-- Evaluation against `data/raw/policy_eval.csv` (20 question/file/fact triplets)
-- Retrieval accuracy measured as fraction of questions where the expected fact appears in the generated answer
-- Typical accuracy: depends on policy document coverage and question phrasing
+- Evaluation against `data/raw/policy_eval.csv` (18 questions: 12 answerable + 6 unanswerable)
+- Retrieval accuracy: 87.5% (14/16 questions correct; 10/12 answerable, 4/4 unanswerable correctly rejected)
+- Active retrieval: local TF-IDF-style fallback (ChromaDB + MiniLM optional, requires optional dependencies)
 
 ### Retention Policy Compliance
 - High-risk subscribers with ≥3 failed recharges: auto-renew setup call + 7-day grace extension
@@ -189,7 +186,8 @@ The database includes views for:
 - `outputs/segments.csv`: Subscriber segmentation
 - `outputs/retention_priority.csv`: Retention priority per subscriber
 - `outputs/rag_evaluation.json`: Policy retrieval evaluation results
-- `outputs/mock_llm_calls.log`: Log of mock LLM API calls (call count, rate limits, errors)
+- `outputs/retention_briefs.json`: Generated retention briefs with validation status
+- `outputs/ticket_classifications.json`: 150 ticket classifications with predicted categories
 
 ## Limitations and Next Steps
 - Synthetic data only; results may not generalize to real Tata Play data

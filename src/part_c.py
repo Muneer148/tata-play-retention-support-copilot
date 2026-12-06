@@ -6,6 +6,7 @@ import pandas as pd
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import silhouette_score
+from sklearn.linear_model import Ridge
 import joblib
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -19,6 +20,77 @@ def load_data():
     """Load cleaned data for segmentation."""
     df = pd.read_csv(os.path.join(CLEAN_DIR, "subscribers.csv"))
     return df
+
+
+def load_part_b_outputs():
+    """Load Part B model outputs."""
+    churn_model = joblib.load(os.path.join(BASE_DIR, "outputs", "churn_model.joblib"))
+    test_scores = pd.read_csv(os.path.join(BASE_DIR, "outputs", "test_scores.csv"))
+    label_encoders = joblib.load(os.path.join(BASE_DIR, "outputs", "label_encoders.joblib"))
+    return churn_model, test_scores, label_encoders
+
+
+def _compute_recharge_features(subscribers, recharges):
+    """
+    Compute recharge-derived features at subscriber level (copied from Part B to avoid import dependency).
+    Observation window: 2025-10-01 through 2026-03-31 inclusive.
+    """
+    # Validate required columns
+    if "subscriber_id" not in subscribers.columns:
+        raise ValueError("subscribers DataFrame must contain subscriber_id column")
+    if "subscriber_id" not in recharges.columns:
+        raise ValueError("recharges DataFrame must contain subscriber_id column")
+    if "recharge_date" not in recharges.columns:
+        raise ValueError("recharges DataFrame must contain recharge_date column")
+    if "status" not in recharges.columns:
+        raise ValueError("recharges DataFrame must contain status column")
+
+    cutoff_date = pd.Timestamp("2026-03-31")
+    window_start = pd.Timestamp("2025-10-01")
+
+    result = subscribers[["subscriber_id"]].copy()
+
+    recharges_clean = recharges.copy()
+    recharges_clean["recharge_date"] = pd.to_datetime(recharges_clean["recharge_date"], errors="coerce")
+
+    window_mask = (recharges_clean["recharge_date"] >= window_start) & \
+                  (recharges_clean["recharge_date"] <= cutoff_date)
+    window_recharges = recharges_clean.loc[window_mask].copy()
+
+    window_recharges = window_recharges.copy()
+    window_recharges["status_normalized"] = window_recharges["status"].astype("string").str.strip().str.casefold()
+
+    success_mask = window_recharges["status_normalized"] == "success"
+    success_count = window_recharges.loc[success_mask].groupby("subscriber_id").size()
+
+    failed_mask = window_recharges["status_normalized"] == "failed"
+    failed_count = window_recharges.loc[failed_mask].groupby("subscriber_id").size()
+
+    success_recharges = window_recharges[window_recharges["status_normalized"] == "success"]
+    latest_success_by_sub = {}
+    if len(success_recharges) > 0:
+        latest_success_by_sub = (success_recharges
+            .groupby("subscriber_id")["recharge_date"]
+            .max()
+            .to_dict())
+
+    recency_map = {}
+    for sid in latest_success_by_sub:
+        recency_map[sid] = (pd.Timestamp("2026-03-31") - latest_success_by_sub[sid]).days
+
+    recency_days = subscribers["subscriber_id"].map(
+        lambda sid: recency_map.get(sid, np.nan)
+    )
+
+    result["n_success_6m"] = subscribers["subscriber_id"].map(
+        lambda sid: success_count.get(sid, 0)
+    )
+    result["n_failed_6m"] = subscribers["subscriber_id"].map(
+        lambda sid: failed_count.get(sid, 0)
+    )
+    result["recency_days"] = recency_days
+
+    return result
 
 
 def prepare_features(df):
@@ -41,7 +113,7 @@ def prepare_features(df):
     return X_scaled, scaler
 
 
-def find_optimal_k(X_scaled, max_k=10):
+def find_optimal_k(X_scaled, max_k=8):
     """Find optimal K using silhouette score."""
     silhouette_scores = []
     K_range = range(2, max_k + 1)
@@ -119,40 +191,75 @@ def profile_clusters(df):
     return profiles
 
 
+def train_next_recharge_model(df):
+    """Train Ridge regression model for next recharge prediction using non-churned subscribers."""
+    # Use only non-churned subscribers for training
+    non_churned = df[df["churned"] == 0].copy()
+
+    if len(non_churned) == 0:
+        raise ValueError("No non-churned subscribers available for training")
+
+    # Features for recharge prediction
+    features = ["tenure_months", "hours_watched_per_week", "monthly_recharge_inr",
+                "add_on_count", "hd_hours_per_week", "sports_hours_per_week",
+                "channels_watched", "support_calls_90d"]
+    # Only use features that exist
+    features = [f for f in features if f in df.columns]
+
+    X = non_churned[features].copy()
+    y = non_churned["monthly_recharge_inr"].copy()
+
+    # Handle missing values
+    X = X.fillna(X.median())
+    y = y.fillna(y.median())
+
+    # Standardize features
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    # Train Ridge regression
+    ridge = Ridge(alpha=1.0, random_state=42)
+    ridge.fit(X_scaled, y)
+
+    return ridge, scaler, features
+
+
+def predict_next_recharge(df, ridge_model, scaler, features):
+    """Predict next recharge amount for all subscribers."""
+    df = df.copy()
+    X = df[features].copy()
+    X = X.fillna(X.median())
+    X_scaled = scaler.transform(X)
+    df["predicted_next_recharge_inr"] = ridge_model.predict(X_scaled)
+    return df
+
+
 def revenue_at_risk(df, profiles):
-    """Estimate revenue at risk using churn probability and expected recharge."""
+    """Estimate revenue at risk using churn probability and predicted next recharge."""
     risk_df = df.copy()
 
-    # Assign risk band based on cluster churn rate
-    cluster_churn = df.groupby("cluster")["churned"].mean()
+    # Use churn probability from Part B (test_scores.csv) if available
+    # Otherwise use cluster-level churn rate
+    if "churn_probability" in df.columns:
+        risk_df["churn_probability"] = risk_df["churn_probability"]
+    else:
+        # Fallback to cluster-level churn rate
+        cluster_churn = df.groupby("cluster")["churned"].mean()
+        risk_df["churn_probability"] = risk_df["cluster"].map(cluster_churn)
 
+    # Use predicted next recharge
+    if "predicted_next_recharge_inr" not in risk_df.columns:
+        raise ValueError("predicted_next_recharge_inr not found. Train next recharge model first.")
+
+    # Calculate revenue at risk
+    risk_df["revenue_at_risk"] = risk_df["churn_probability"] * risk_df["predicted_next_recharge_inr"]
+
+    # Assign risk bands
     risk_df["risk_band"] = "Low"
-    for cluster_id, churn_rate in cluster_churn.items():
-        if churn_rate > 0.25:
-            risk_df.loc[df["cluster"] == cluster_id, "risk_band"] = "High"
-        elif churn_rate > 0.10:
-            risk_df.loc[df["cluster"] == cluster_id, "risk_band"] = "Medium"
+    risk_df.loc[risk_df["churn_probability"] > 0.25, "risk_band"] = "High"
+    risk_df.loc[(risk_df["churn_probability"] > 0.10) & (risk_df["churn_probability"] <= 0.25), "risk_band"] = "Medium"
 
-    # Calculate expected revenue at risk
-    # For each high/medium risk subscriber, expected at-risk revenue = monthly_recharge_inr * churn_probability
-    risk_df["expected_monthly_revenue"] = risk_df["monthly_recharge_inr"]
-
-    # Revenue at risk = sum of (monthly_revenue * churn_probability) for high/medium risk
-    revenue_at_risk_high = risk_df[risk_df["risk_band"] == "High"]["expected_monthly_revenue"].sum()
-    revenue_at_risk_medium = risk_df[risk_df["risk_band"] == "Medium"]["expected_monthly_revenue"].sum()
-    revenue_at_risk_low = risk_df[risk_df["risk_band"] == "Low"]["expected_monthly_revenue"].sum()
-    total_revenue = risk_df["expected_monthly_revenue"].sum()
-
-    summary = {
-        "total_monthly_revenue": total_revenue,
-        "revenue_at_risk_high": revenue_at_risk_high,
-        "revenue_at_risk_medium": revenue_at_risk_medium,
-        "revenue_at_risk_low": revenue_at_risk_low,
-        "total_revenue_at_risk": revenue_at_risk_high + revenue_at_risk_medium,
-        "pct_revenue_at_risk": (revenue_at_risk_high + revenue_at_risk_medium) / total_revenue * 100 if total_revenue > 0 else 0,
-    }
-
-    return risk_df, summary
+    return risk_df
 
 
 def part_c_run():
@@ -165,6 +272,57 @@ def part_c_run():
     print("\n--- Loading Data ---")
     df = load_data()
     print(f"Loaded {len(df)} subscriber records")
+
+    # Compute recharge-derived features (same logic as Part B) for the full subscriber base
+    print("\n--- Computing Recharge Features ---")
+    import os
+    BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    clean_recharges_path = os.path.join(BASE_DIR, "data", "clean", "recharges.csv")
+    if os.path.exists(clean_recharges_path):
+        recharges_df = pd.read_csv(clean_recharges_path)
+        recharge_features = _compute_recharge_features(df, recharges_df)
+        original_count = len(df)
+        df = df.merge(recharge_features, on="subscriber_id", validate="one_to_one")
+        assert len(df) == original_count, f"Subscriber count changed: {len(df)} vs {original_count}"
+        df["n_success_6m"] = df["n_success_6m"].fillna(0).astype(int)
+        df["n_failed_6m"] = df["n_failed_6m"].fillna(0).astype(int)
+        df["recency_days"] = df["recency_days"].astype(float)
+        print(f"Added 3 recharge-derived features: n_success_6m, n_failed_6m, recency_days")
+    else:
+        print(f"Warning: Clean recharge data not found at {clean_recharges_path}. Using zeros for recharge features.")
+        df["n_success_6m"] = 0
+        df["n_failed_6m"] = 0
+        df["recency_days"] = np.nan
+
+    # Load Part B outputs (churn probabilities)
+    print("\n--- Loading Part B Outputs ---")
+    try:
+        churn_model, test_scores, label_encoders = load_part_b_outputs()
+        print(f"Loaded Part B outputs: {len(test_scores)} test scores")
+        # Merge test scores (churn probabilities) into subscriber data
+        df = df.merge(test_scores[["subscriber_id", "churn_probability"]], on="subscriber_id", how="left")
+        # For subscribers not in test set, use churn_model to predict
+        test_subs = set(test_scores["subscriber_id"])
+        train_subs = df[~df["subscriber_id"].isin(test_subs)]
+        if len(train_subs) > 0:
+            # Generate churn probabilities for training subscribers using the trained model
+            # The label_encoders is actually the fitted preprocessor from Part B
+            preprocessor = label_encoders
+            # Get the feature columns used during training (from the model's preprocessor)
+            # The logistic regression model has a preprocessor step
+            lr_model = churn_model
+            # Prepare features for training subscribers using the same feature engineering
+            # The model expects the same 16 features as Part B (12 numerical + 4 categorical)
+            feature_cols = lr_model.named_steps["preprocessor"].feature_names_in_.tolist()
+            X_train_subs = train_subs[feature_cols].copy()
+            # Predict probabilities (positive class = 1) - pipeline handles preprocessing
+            train_probs = lr_model.predict_proba(X_train_subs)[:, 1]
+            # Assign back to the dataframe
+            df.loc[train_subs.index, "churn_probability"] = train_probs
+            print(f"Generated churn probabilities for {len(train_subs)} training subscribers")
+    except Exception as e:
+        print(f"Warning: Could not load Part B outputs or generate probabilities: {e}")
+        test_scores = pd.DataFrame()
 
     # Prepare features
     print("\n--- Feature Preparation ---")
@@ -192,37 +350,43 @@ def part_c_run():
               f"hours={p['avg_hours_watched']:.1f}/wk, "
               f"churn={p['churn_rate']:.1f}%")
 
+    # Train next recharge prediction model
+    print("\n--- Next Recharge Prediction Model ---")
+    ridge_model, ridge_scaler, ridge_features = train_next_recharge_model(df)
+    df = predict_next_recharge(df, ridge_model, ridge_scaler, ridge_features)
+    print(f"Trained Ridge regression model with features: {ridge_features}")
+
     # Revenue at risk
     print("\n--- Revenue at Risk Estimation ---")
-    risk_df, revenue_summary = revenue_at_risk(df, profiles)
+    risk_df = revenue_at_risk(df, profiles)
 
-    print(f"  Total monthly revenue: INR{revenue_summary['total_monthly_revenue']:,.0f}")
-    print(f"  Revenue at risk (High): INR{revenue_summary['revenue_at_risk_high']:,.0f}")
-    print(f"  Revenue at risk (Medium): INR{revenue_summary['revenue_at_risk_medium']:,.0f}")
-    print(f"  Revenue at risk (Low): INR{revenue_summary['revenue_at_risk_low']:,.0f}")
-    print(f"  Total at risk: INR{revenue_summary['total_revenue_at_risk']:,.0f}")
-    print(f"  % of total revenue at risk: {revenue_summary['pct_revenue_at_risk']:.1f}%")
+    # Add segment names to risk_df
+    cluster_to_segment = {p["cluster_id"]: p["name"] for p in profiles}
+    risk_df["segment"] = risk_df["cluster"].map(cluster_to_segment)
 
     # Save segments.csv
     print("\n--- Saving Segments ---")
-    segments_df = df[["subscriber_id", "cluster", "risk_band"]].copy()
-    segments_df.columns = ["subscriber_id", "segment", "retention_priority"]
+    segments_df = df[["subscriber_id", "cluster"]].copy()
+    segments_df["segment"] = df["cluster"].map(cluster_to_segment)
+    segments_df["retention_priority"] = risk_df["risk_band"]
     segments_path = os.path.join(OUTPUT_DIR, "segments.csv")
     segments_df.to_csv(segments_path, index=False)
     print(f"Saved {segments_path}")
 
     # Save retention_priority.csv
     print("\n--- Saving Retention Priority ---")
-    priority_df = df[["subscriber_id", "risk_band", "churned"]].copy()
-    priority_df.columns = ["subscriber_id", "retention_priority", "actual_churn"]
+    priority_df = risk_df[["subscriber_id", "churn_probability", "predicted_next_recharge_inr",
+                           "revenue_at_risk", "segment", "churned"]].copy()
     priority_path = os.path.join(OUTPUT_DIR, "retention_priority.csv")
     priority_df.to_csv(priority_path, index=False)
     print(f"Saved {priority_path}")
 
-    # Save scaler and kmeans model
+    # Save models
     print("\n--- Saving Models ---")
     joblib.dump(kmeans, os.path.join(OUTPUT_DIR, "kmeans_model.joblib"))
     joblib.dump(scaler, os.path.join(OUTPUT_DIR, "scaler.joblib"))
+    joblib.dump(ridge_model, os.path.join(OUTPUT_DIR, "ridge_model.joblib"))
+    joblib.dump(ridge_scaler, os.path.join(OUTPUT_DIR, "ridge_scaler.joblib"))
 
     print("\n" + "=" * 60)
     print("Part C complete.")
