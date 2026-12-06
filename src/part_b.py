@@ -267,8 +267,8 @@ def train_models(df):
         lr_val_thr = (lr_val_proba >= thr).astype(int)
         rf_val_thr = (rf_val_proba >= thr).astype(int)
 
-        lr_p, lr_r, lr_f1, _ = precision_recall_fscore_support(y_val, lr_val_thr, average="binary")
-        rf_p, rf_r, rf_f1, _ = precision_recall_fscore_support(y_val, rf_val_thr, average="binary")
+        lr_p, lr_r, lr_f1, _ = precision_recall_fscore_support(y_val, lr_val_thr, average="binary", zero_division=0)
+        rf_p, rf_r, rf_f1, _ = precision_recall_fscore_support(y_val, rf_val_thr, average="binary", zero_division=0)
 
         lr_threshold_metrics.append({
             "threshold": thr,
@@ -290,8 +290,8 @@ def train_models(df):
     lr_test_pred = (lr_test_proba >= best_lr["threshold"]).astype(int)
     rf_test_pred = (rf_test_proba >= best_rf["threshold"]).astype(int)
 
-    lr_precision, lr_recall, lr_f1, _ = precision_recall_fscore_support(y_test, lr_test_pred, average="binary")
-    rf_precision, rf_recall, rf_f1, _ = precision_recall_fscore_support(y_test, rf_test_pred, average="binary")
+    lr_precision, lr_recall, lr_f1, _ = precision_recall_fscore_support(y_test, lr_test_pred, average="binary", zero_division=0)
+    rf_precision, rf_recall, rf_f1, _ = precision_recall_fscore_support(y_test, rf_test_pred, average="binary", zero_division=0)
 
     lr_auc = roc_auc_score(y_test, lr_test_proba)
     rf_auc = roc_auc_score(y_test, rf_test_proba)
