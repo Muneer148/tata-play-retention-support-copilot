@@ -73,8 +73,9 @@ def _classify(system, user):
     """Mock LLM ticket classification using few-shot pattern matching."""
     pairs = re.findall(r"Ticket:\s*(.+)\n\s*Label:\s*(\w+)", system)
     uw = _words(user)
-    score = {lab: float(len(KW[lab] & uw)) for lab in LABELS}
-    first_kw = {lab: (sorted(KW[lab] & uw) or ["the issue"])[0] for lab in LABELS}
+    classifiable_labels = list(KW)
+    score = {lab: float(len(KW[lab] & uw)) for lab in classifiable_labels}
+    first_kw = {lab: (sorted(KW[lab] & uw) or ["the issue"])[0] for lab in classifiable_labels}
 
     if pairs:
         seen = {}
@@ -85,7 +86,7 @@ def _classify(system, user):
             if w in seen and len(seen[w]) == 1:
                 score[next(iter(seen[w]))] = score.get(next(iter(seen[w])), 0) + 2.0
 
-    best = max(LABELS, key=lambda lab: (score[lab], -LABELS.index(lab)))
+    best = max(classifiable_labels, key=lambda lab: (score[lab], -classifiable_labels.index(lab)))
     lab = best if score[best] > 0 else "unknown"
 
     if re.search(r"only the label", system, re.I):
