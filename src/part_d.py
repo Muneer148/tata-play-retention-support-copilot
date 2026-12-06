@@ -256,10 +256,11 @@ def _policy(system, user):
     context_docs = {}
     blocks = re.split(r"(?=\[[^\]]+\.txt\])", context)
     for block in blocks:
-        source_match = re.match(r"\[([^\]]+\.txt)\]\s*", block.strip())
+        stripped_block = block.strip()
+        source_match = re.match(r"\[([^\]]+\.txt)\]\s*", stripped_block)
         if source_match:
             source = source_match.group(1)
-            context_docs[source] = block[source_match.end():].strip()
+            context_docs[source] = stripped_block[source_match.end():].strip()
 
     retrieved = _policy_retriever.retrieve(question, n_results=3)
     if context_docs:
