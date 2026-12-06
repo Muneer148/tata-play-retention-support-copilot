@@ -114,6 +114,15 @@ class SQLScriptTests(unittest.TestCase):
             """)
             script_path = Path(__file__).resolve().parents[1] / "sql" / "queries.sql"
             connection.executescript(script_path.read_text(encoding="utf-8"))
+            q4 = connection.execute("""
+                SELECT COUNT(DISTINCT s.subscriber_id),
+                       COUNT(DISTINCT r.recharge_id),
+                       ROUND(1.0 * COUNT(DISTINCT r.recharge_id) /
+                             NULLIF(COUNT(DISTINCT s.subscriber_id), 0), 2)
+                FROM subscribers s
+                LEFT JOIN recharges r ON s.subscriber_id = r.subscriber_id
+            """).fetchone()
+            self.assertEqual(q4, (0, 0, None))
             self.assertIsNotNone(connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='view' AND name='vw_retention_targets'"
             ).fetchone())
