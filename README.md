@@ -99,6 +99,8 @@ Part A:
 
 Invalid age and payment-mode values are written as blanks so downstream preprocessing can treat them as missing values. SQLite insertion failures stop the database build rather than being silently ignored.
 
+**Recharge referential-integrity note (verified dataset):** The cleaned database contains 2,400 subscriber rows and 12,995 distinct recharge rows. Ten recharge rows reference subscriber IDs `TP09000`–`TP09009`, which are absent from the cleaned subscriber table. These rows remain in the recharge table. Q4 starts from the subscriber table and uses a `LEFT JOIN`, so it includes subscribers with zero linked recharges but excludes those 10 orphan recharge rows from its numerator. The verified Q4 result is 2,400 subscribers, 12,985 linked recharges, and an average of 5.41 recharges per subscriber. This is a finding about the generated dataset; the query was left unchanged because it measures recharges associated with the cleaned subscriber population.
+
 Key outputs:
 
 - `data/clean/subscribers.csv`
@@ -166,6 +168,8 @@ Key outputs include:
 
 The project uses a deterministic local mock LLM. It does not make live model calls or represent a production LLM integration. The policy evaluation is a small synthetic test set and should not be interpreted as a general measure of real-world RAG quality.
 
+**Retrieval fallback note:** Part D attempts ChromaDB retrieval and can optionally load the `all-MiniLM-L6-v2` model through `sentence-transformers`. When ChromaDB is unavailable, vector search is inactive and the mock policy-answer path falls back to lexical sentence matching over the context supplied with the request, using query-term overlap with inverse-document-frequency-style weighting. If `sentence-transformers` is unavailable, the optional MiniLM model is not loaded. A successful run with these warnings verifies the fallback workflow, not the ChromaDB/MiniLM vector-retrieval path or its ranking quality.
+
 ## SQL queries
 
 The SQL file contains queries and views for subscriber churn, revenue, recharge activity, retention groups, and ticket-category distribution. Part A creates the SQLite tables required by these queries, including the ticket table.
@@ -185,6 +189,8 @@ python -m unittest discover -s tests -v
 ```
 
 These tests use Python's standard `unittest` framework and do not require pytest.
+
+**Local verification record (6 December 2026; Python 3.12.7):** the latest reported local run passed all 7 regression tests, and `python -m src.main` completed Parts A–D. That run emitted optional-dependency warnings because ChromaDB and `sentence-transformers` were unavailable; the retrieval limitation and fallback behavior are documented above. This is a local verification record, not a CI result.
 
 After running the pipeline, check that:
 
