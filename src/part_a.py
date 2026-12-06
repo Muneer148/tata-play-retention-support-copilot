@@ -7,6 +7,20 @@ import re
 from datetime import date
 from collections import Counter
 
+# Q4 is also used by the regression tests so the pipeline query and
+# its expected behavior cannot silently diverge from sql/queries.sql.
+Q4_QUERY = """
+    SELECT COUNT(DISTINCT s.subscriber_id) AS total_subs,
+           COUNT(DISTINCT r.recharge_id) AS total_recharges,
+           ROUND(
+               1.0 * COUNT(DISTINCT r.recharge_id) /
+               NULLIF(COUNT(DISTINCT s.subscriber_id), 0),
+               2
+           ) AS avg_recharges_per_sub
+    FROM subscribers s
+    LEFT JOIN recharges r ON s.subscriber_id = r.subscriber_id
+"""
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW_DIR = os.path.join(BASE_DIR, "data", "raw")
 CLEAN_DIR = os.path.join(BASE_DIR, "data", "clean")
@@ -397,12 +411,7 @@ def sql_queries():
             FROM vw_high_risk_subscribers
             LIMIT 10
         """,
-        "Q4: Average recharges per subscriber": """
-            SELECT COUNT(DISTINCT subscriber_id) AS total_subs,
-                   COUNT(DISTINCT recharge_id) AS total_recharges,
-                   ROUND(1.0 * COUNT(DISTINCT recharge_id) / NULLIF(COUNT(DISTINCT subscriber_id), 0), 2) AS avg_recharges_per_sub
-            FROM recharges
-        """,
+        "Q4: Average recharges per subscriber": Q4_QUERY,
         "Q5: Churned subscribers with failed recharges": """
             SELECT s.subscriber_id, s.plan_id, s.tenure_months,
                    s.city, r.status, r.amount_inr
