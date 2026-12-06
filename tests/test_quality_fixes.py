@@ -13,6 +13,7 @@ import pandas as pd
 
 from mock_llm import _classify, _keyword_label
 from src.part_d import MockLLMClient
+from src.part_a import Q4_QUERY
 from src.part_c import (
     predict_next_recharge,
     revenue_at_risk,
@@ -131,6 +132,11 @@ class SQLScriptTests(unittest.TestCase):
                 LEFT JOIN recharges r ON s.subscriber_id = r.subscriber_id
             """).fetchone()
             self.assertEqual(q4, (2, 1, 0.5))
+
+            # Verify the exact Q4 statement executed by Part A, not just
+            # the standalone SQL script.
+            pipeline_q4 = connection.execute(Q4_QUERY).fetchone()
+            self.assertEqual(pipeline_q4, (2, 1, 0.5))
             self.assertIsNotNone(connection.execute(
                 "SELECT name FROM sqlite_master WHERE type='view' AND name='vw_retention_targets'"
             ).fetchone())
