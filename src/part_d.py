@@ -40,7 +40,7 @@ CLEAN_DIR = os.path.join(BASE_DIR, "data", "clean")
 POL_DIR = os.path.join(BASE_DIR, "data", "policies")  # Corrected: data/policies/ not data/raw/policies/
 OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
 
-LABELS = ["billing", "signal", "plan_change", "cancellation"]
+LABELS = ["billing", "signal", "plan_change", "cancellation", "unknown"]
 KW = {
     "billing": {"charged", "deducted", "payment", "bill", "refund", "recharge", "money", "amount"},
     "signal": {"signal", "picture", "freezing", "pixelation", "screen", "channels", "box"},
@@ -64,17 +64,18 @@ def _stems(t):
 def _keyword_label(text):
     w = _words(text)
     for lab in LABELS:
-        if KW[lab] & w:
+        if lab in KW and KW[lab] & w:
             return lab, sorted(KW[lab] & w)[0]
-    return "billing", "the issue"
+    return "unknown", "no recognized category keyword"
 
 
 def _classify(system, user):
     """Mock LLM ticket classification using few-shot pattern matching."""
     pairs = re.findall(r"Ticket:\s*(.+)\n\s*Label:\s*(\w+)", system)
     uw = _words(user)
-    score = {lab: float(len(KW[lab] & uw)) for lab in LABELS}
-    first_kw = {lab: (sorted(KW[lab] & uw) or ["the issue"])[0] for lab in LABELS}
+    classifiable_labels = list(KW)
+    score = {lab: float(len(KW[lab] & uw)) for lab in classifiable_labels}
+    first_kw = {lab: (sorted(KW[lab] & uw) or ["the issue"])[0] for lab in classifiable_labels}
 
     if pairs:
         seen = {}
@@ -85,11 +86,13 @@ def _classify(system, user):
             if w in seen and len(seen[w]) == 1:
                 score[next(iter(seen[w]))] = score.get(next(iter(seen[w])), 0) + 2.0
 
-    best = max(LABELS, key=lambda lab: (score[lab], -LABELS.index(lab)))
-    lab = best if score[best] > 0 else "billing"
+    best = max(classifiable_labels, key=lambda lab: (score[lab], -classifiable_labels.index(lab)))
+    lab = best if score[best] > 0 else "unknown"
 
     if re.search(r"only the label", system, re.I):
         return lab
+    if lab == "unknown":
+        return "This ticket does not contain enough information to assign a supported category."
     return f"This looks like a {lab.replace('_', ' ')} ticket because the customer mentions {first_kw[lab]}."
 
 
@@ -231,85 +234,75 @@ _policy_retriever = PolicyRetriever()
 
 
 def _policy(system, user):
-    """Policy retrieval and grounded answer.
-
-    NOTE: ChromaDB + SentenceTransformer embeddings are the preferred retrieval mechanism
-    but are unavailable in this environment (optional dependencies not installed).
-    The active implementation uses a local TF-IDF-style fallback over policy documents.
-    """
+    """Answer using only the policy context supplied with this request."""
     grounded = re.search(r"\bonly\b", system, re.I) and re.search(r"context", system, re.I)
-    m = re.search(r"CONTEXT:\s*(.*?)\s*QUESTION:\s*(.*)", user, re.S)
-    context, question = (m.group(1), m.group(2)) if m else ("", user)
-
     if not grounded:
-        return "As of my last update, this is usually processed within 3 working days and the fee is typically INR 500."
-
-    # Try ChromaDB retrieval first (will return empty if unavailable)
-    retrieved = _policy_retriever.retrieve(question, n_results=3)
-
-    if not retrieved:
-        # Fallback: local TF-IDF-style matching over policy documents
-        # This is the active retrieval implementation due to unavailable ChromaDB/embedding dependencies
-        policy_dir = os.path.join(BASE_DIR, "data", "policies")
-        if not hasattr(_policy, "policy_docs"):
-            _policy.policy_docs = {}
-            if os.path.exists(policy_dir):
-                for fname in os.listdir(policy_dir):
-                    if fname.endswith(".txt"):
-                        with open(os.path.join(BASE_DIR, "data", "policies", fname), "r") as f:
-                            _policy.policy_docs[fname] = f.read()
-
-        sents = []
-        for fname, text in _policy.policy_docs.items():
-            sents.extend([s.strip() for s in re.split(r"(?<=[.])\s+", text) if s.strip()])
-
-        qs = _stems(_paraphrase(question))
-        df = {q: sum(q in _stems(s) for s in sents) for q in qs}
-
-        best, best_score = None, 0.0
-        for fname, text in _policy.policy_docs.items():
-            sents_for_file = [s.strip() for s in re.split(r"(?<=[.])\s+", text) if s.strip()]
-            for s in sents_for_file:
-                sc = sum(1.0 / df.get(q, 1) for q in qs & _stems(s))
-                # Boost score for policy-specific keywords
-                q_lower = question.lower()
-                if "automatic" in q_lower or "auto" in q_lower or "payment" in q_lower:
-                    if "recharge_and_refund" in fname:
-                        sc += 2.0
-                if "engineer" in q_lower or "visit" in q_lower or "technician" in q_lower or "premium" in q_lower:
-                    if "technical_support" in fname:
-                        sc += 2.0
-                if "cancellation" in q_lower or "close" in q_lower or "closing" in q_lower or "cancel" in q_lower:
-                    if "cancellation" in fname:
-                        sc += 1.0
-                if "plan" in q_lower or "upgrade" in q_lower or "switch" in q_lower:
-                    if "plan_change" in fname:
-                        sc += 1.0
-                if "signal" in q_lower or "picture" in q_lower or "freezing" in q_lower or "pixelation" in q_lower:
-                    if "technical_support" in fname:
-                        sc += 1.0
-                if sc > best_score:
-                    best, best_score = s, sc
-
-        if best is None or best_score < 1.0:
-            return "I don't have enough information to answer that."
-        return best
-
-    # Build answer from ChromaDB results (not used when dependencies unavailable)
-    answer_parts = []
-    sources = []
-    for r in retrieved:
-        answer_parts.append(r["text"])
-        sources.append(r["source"])
-
-    if not answer_parts:
         return "I don't have enough information to answer that."
 
-    answer = " ".join(answer_parts)
-    if sources:
-        answer += f" (Sources: {', '.join(set(sources))})"
-    return answer
+    # The context may be supplied in the user message (evaluation) or the
+    # system message (normal client calls). Prefer the explicit user context.
+    user_match = re.search(r"CONTEXT:\s*(.*?)\s*QUESTION:\s*(.*)", user, re.S)
+    system_match = re.search(r"CONTEXT:\s*(.*?)\s*QUESTION:\s*(.*)", system, re.S)
+    match = user_match or system_match
+    if match:
+        context = match.group(1).strip()
+        question = match.group(2).strip() if user_match else (user or match.group(2)).strip()
+    else:
+        context = ""
+        question = user.strip()
 
+    if not context:
+        return "I don't have enough information to answer that."
+
+    # Preserve source boundaries when policy files are supplied as labelled
+    # blocks, and never retrieve from a policy document outside this context.
+    context_docs = {}
+    blocks = re.split(r"(?=\[[^\]]+\.txt\])", context)
+    for block in blocks:
+        stripped_block = block.strip()
+        source_match = re.match(r"\[([^\]]+\.txt)\]\s*", stripped_block)
+        if source_match:
+            source = source_match.group(1)
+            context_docs[source] = stripped_block[source_match.end():].strip()
+
+    retrieved = _policy_retriever.retrieve(question, n_results=3)
+    if context_docs:
+        retrieved = [item for item in retrieved if item.get("source") in context_docs]
+    else:
+        retrieved = []
+
+    if retrieved:
+        candidate_sentences = [item["text"] for item in retrieved]
+    else:
+        candidate_text = "\n".join(context_docs.values()) if context_docs else context
+        candidate_sentences = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.])\s+", candidate_text)
+            if sentence.strip()
+        ]
+
+    query_terms = _stems(_paraphrase(question))
+    if not query_terms or not candidate_sentences:
+        return "I don't have enough information to answer that."
+
+    document_frequency = {
+        term: sum(term in _stems(sentence) for sentence in candidate_sentences)
+        for term in query_terms
+    }
+    best_sentence, best_score = None, 0.0
+    for sentence in candidate_sentences:
+        sentence_terms = _stems(sentence)
+        score = sum(
+            1.0 / document_frequency[term]
+            for term in query_terms & sentence_terms
+            if document_frequency[term]
+        )
+        if score > best_score:
+            best_sentence, best_score = sentence, score
+
+    if best_sentence is None or best_score < 1.0:
+        return "I don't have enough information to answer that."
+    return best_sentence
 
 def _brief(user):
     """Generate retention brief combining churn, segmentation and policy info."""
@@ -486,7 +479,9 @@ class MockLLMClient:
                 content = resp.json()["choices"][0]["message"]["content"]
                 # Extract normalized category from response
                 for label in LABELS:
-                    if label.replace('_', ' ') in content.lower():
+                    if label == "unknown" and re.search(r"\\bunknown\\b|does not contain enough information", content, re.I):
+                        return "unknown"
+                    if label != "unknown" and label.replace('_', ' ') in content.lower():
                         return label
                 # No valid category found - return error marker instead of fallback
                 return f"Classification error: Unrecognized category in response: {content[:100]}"
@@ -501,18 +496,56 @@ class MockLLMClient:
         return "Classification error: Max retries exceeded"
 
     def extract_ticket_fields(self, ticket_text):
-        """Extract subscriber_id, category, urgency, wants_refund from a ticket."""
+        """Extract and validate ticket fields; return an explicit error on failure."""
         messages = [
             {"role": "system", "content": "TICKET EXTRACTOR: Extract subscriber_id, category, urgency (1-5), and wants_refund."},
             {"role": "user", "content": ticket_text}
         ]
-        resp = self._call("https://openrouter.ai/api/v1/chat/completions", headers={"Authorization": "Bearer token"}, json={"model": "mock", "messages": messages})
-        if resp.status_code == 200:
+        retry_delay = 1.0
+        last_error = "No response received"
+
+        for attempt in range(3):
+            resp = self._call(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": "Bearer token"},
+                json={"model": "mock", "messages": messages}
+            )
+            if resp.status_code == 429:
+                last_error = "Rate limit exceeded"
+                time.sleep(retry_delay)
+                retry_delay *= 2
+                continue
+            if resp.status_code != 200:
+                last_error = f"HTTP {resp.status_code}: {resp.json()}"
+                break
+
+            content = resp.json()["choices"][0]["message"]["content"]
             try:
-                return json.loads(resp.json()["choices"][0]["message"]["content"])
-            except json.JSONDecodeError:
-                return {"subscriber_id": None, "category": "billing", "urgency": 2, "wants_refund": False}
-        return {"subscriber_id": None, "category": "billing", "urgency": 2, "wants_refund": False}
+                extracted = json.loads(content)
+                if not isinstance(extracted, dict):
+                    raise ValueError("Extraction response must be a JSON object")
+                if extracted.get("category") not in LABELS:
+                    raise ValueError("category must be one of the supported labels")
+                urgency = extracted.get("urgency")
+                if not isinstance(urgency, int) or not 1 <= urgency <= 5:
+                    raise ValueError("urgency must be an integer from 1 to 5")
+                if not isinstance(extracted.get("wants_refund"), bool):
+                    raise ValueError("wants_refund must be a boolean")
+                return extracted
+            except (json.JSONDecodeError, ValueError) as exc:
+                last_error = str(exc)
+                messages.append({
+                    "role": "user",
+                    "content": f"VALIDATION ERROR: {last_error}. Return only valid JSON with the required fields."
+                })
+
+        return {
+            "subscriber_id": None,
+            "category": None,
+            "urgency": None,
+            "wants_refund": None,
+            "error": f"Ticket extraction failed: {last_error}"
+        }
 
     def answer_policy_question(self, question, policy_context):
         """Answer a policy question using grounded RAG."""
@@ -633,6 +666,10 @@ def evaluate_retrieval(qa_pairs):
         "accuracy": accuracy,
         "total": total,
         "correct": correct,
+        "evaluation_scope": (
+            "Answer correctness with the expected policy document supplied as context; "
+            "this is not an end-to-end retrieval-ranking evaluation."
+        ),
         "results": results,
         "answerable_total": len(answerable_pairs),
         "answerable_correct": sum(1 for r in results if r["type"] == "answerable" and r["found"]),
@@ -654,26 +691,34 @@ def part_d_run():
     print(f"  {len(subs_df)} subscribers")
     print(f"  {len(tickets_df)} tickets")
 
-    # Load churn probabilities from Part B
+    # Load full-population model probabilities produced by Part C.
     print("\n--- Loading Churn Probabilities ---")
-    test_scores_path = os.path.join(OUTPUT_DIR, "test_scores.csv")
-    if os.path.exists(test_scores_path):
-        test_scores = pd.read_csv(test_scores_path)
-        # Merge churn probabilities into subscribers
-        subs_df = subs_df.merge(test_scores[["subscriber_id", "churn_probability"]], on="subscriber_id", how="left")
-        # For subscribers not in test set, mark as missing rather than using churn labels
-        missing_proba = subs_df["churn_probability"].isna().sum()
-        if missing_proba > 0:
-            print(f"  Warning: {missing_proba} subscribers missing churn probability (not in test set)")
-            subs_df["churn_probability"] = subs_df["churn_probability"].fillna(-1.0)  # Explicit missing marker
-        print(f"  Merged churn probabilities for {len(test_scores)} subscribers")
-    else:
-        print("  Warning: test_scores.csv not found")
-        subs_df["churn_probability"] = -1.0  # Explicit missing marker
-
-    tickets_df = pd.read_csv(os.path.join(RAW_DIR, "tickets.csv"))
-    print(f"  {len(subs_df)} subscribers")
-    print(f"  {len(tickets_df)} tickets")
+    priority_path = os.path.join(OUTPUT_DIR, "retention_priority.csv")
+    if not os.path.exists(priority_path):
+        raise FileNotFoundError(
+            "outputs/retention_priority.csv not found. Run Part C before Part D."
+        )
+    priority_scores = pd.read_csv(priority_path)
+    required_score_columns = {"subscriber_id", "churn_probability"}
+    if not required_score_columns.issubset(priority_scores.columns):
+        raise ValueError("retention_priority.csv is missing subscriber_id or churn_probability")
+    if priority_scores["subscriber_id"].duplicated().any():
+        raise ValueError("Duplicate subscriber IDs in retention_priority.csv")
+    subs_df = subs_df.merge(
+        priority_scores[["subscriber_id", "churn_probability"]],
+        on="subscriber_id",
+        how="left",
+        validate="one_to_one"
+    )
+    probabilities = pd.to_numeric(subs_df["churn_probability"], errors="coerce")
+    if probabilities.isna().any() or not probabilities.between(0, 1).all():
+        missing_count = int(probabilities.isna().sum())
+        raise ValueError(
+            f"Invalid or missing churn probabilities for {missing_count} subscribers; "
+            "Part C must score the complete subscriber population."
+        )
+    subs_df["churn_probability"] = probabilities
+    print(f"  Loaded valid churn probabilities for all {len(subs_df)} subscribers")
 
     # Initialize mock LLM client
     client = MockLLMClient()
@@ -691,8 +736,8 @@ def part_d_run():
     ticket_classifications = []
     for i, c in enumerate(classifications):
         ticket_classifications.append({
-            "ticket_id": f"T{i+1:04d}",
-            "subscriber_id": tickets_df.iloc[i]["subscriber_id"] if i < len(tickets_df) else None,
+            "ticket_id": tickets_df.iloc[i]["ticket_id"],
+            "subscriber_id": tickets_df.iloc[i]["subscriber_id"],
             "predicted_category": c["classification"],
             "extracted": c["extraction"]
         })
@@ -709,11 +754,9 @@ def part_d_run():
 
     # Ticket extraction - use all classified tickets
     print("\n--- Ticket Extraction ---")
-    for c in classifications[:3]:  # Extract first 3 for brevity
-        ticket = c['text']
-        extracted = client.extract_ticket_fields(ticket)
-        print(f"  Ticket: {ticket[:50]}...")
-        print(f"  Extracted: {extracted}")
+    for c in classifications[:3]:  # Show the already-computed extraction results.
+        print(f"  Ticket: {c['text'][:50]}...")
+        print(f"  Extracted: {c['extraction']}")
 
     # Policy retrieval evaluation
     print("\n--- Policy Retrieval Evaluation ---")
@@ -724,7 +767,7 @@ def part_d_run():
         qa_pairs.append((row["question"], row["expected_file"], row["expected_fact"]))
 
     eval_results = evaluate_retrieval(qa_pairs)
-    print(f"  Retrieval accuracy: {eval_results['accuracy']:.2%} ({eval_results['correct']}/{eval_results['total']})")
+    print(f"  Grounded-answer accuracy (expected context): {eval_results['accuracy']:.2%} ({eval_results['correct']}/{eval_results['total']})")
     print(f"  Questions evaluated: {eval_results['total']}")
 
     # Print individual results for debugging
@@ -745,9 +788,13 @@ def part_d_run():
     # Compute actual failed recharges for all subscribers
     failed_recharges_series = compute_failed_recharges_6m(subs_df)
 
-    # Test with a few subscriber cases - generate 15 priority retention briefs
-    # Select subscribers with highest churn probability (churned=1, highest probability)
-    high_risk_subs = subs_df[subs_df["churned"] == 1].nlargest(15, "churn_probability")
+    # Generate briefs for the 15 highest model-predicted-risk subscribers.
+    # Do not use the observed churn label: it would not be available at decision time.
+    high_risk_subs = subs_df.nlargest(15, "churn_probability").copy()
+    high_risk_subs["risk_band"] = np.where(
+        high_risk_subs["churn_probability"] > 0.25, "High",
+        np.where(high_risk_subs["churn_probability"] > 0.10, "Medium", "Low")
+    )
     retention_briefs = []  # Store all brief results for persistence
 
     for _, sub in high_risk_subs.iterrows():
@@ -755,7 +802,7 @@ def part_d_run():
         actual_failed_recharges = failed_recharges_series.get(sub['subscriber_id'], 0)
         # Use the correct format expected by mock_llm._brief - must include all fields in user message
         user_content = f"""Subscriber ID: {sub['subscriber_id']}
-Risk band: High
+Risk band: {sub['risk_band']}
 Tenure (months): {sub['tenure_months']}
 Failed recharges (6m): {actual_failed_recharges}
 POLICY CONTEXT: {policy_context}
@@ -804,9 +851,9 @@ Generate the retention brief."""
                 validation_status = "failed"
                 validation_error = f"subscriber_id mismatch: expected {sub['subscriber_id']}, got {brief_json.get('subscriber_id')}"
             # Validate risk_band matches input
-            elif brief_json.get("risk_band") != "High":
+            elif brief_json.get("risk_band") != sub["risk_band"]:
                 validation_status = "failed"
-                validation_error = f"risk_band mismatch: expected High, got {brief_json.get('risk_band')}"
+                validation_error = f"risk_band mismatch: expected {sub['risk_band']}, got {brief_json.get('risk_band')}"
             # Validate recommended_action is nonempty and not the default "no policy found" message
             elif not brief_json.get("recommended_action") or brief_json.get("recommended_action") == "No supporting policy found in the retrieved context.":
                 validation_status = "failed"
@@ -825,7 +872,7 @@ Generate the retention brief."""
         # Store for persistence
         retention_briefs.append({
             "subscriber_id": sub['subscriber_id'],
-            "risk_band": "High",
+            "risk_band": sub["risk_band"],
             "tenure_months": sub['tenure_months'],
             "failed_recharges_6m": actual_failed_recharges,
             "brief": brief_json if brief_json else brief,

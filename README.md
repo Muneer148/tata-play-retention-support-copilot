@@ -1,29 +1,28 @@
 # Tata Play Subscriber Retention & Support Copilot
 
-An IIT Patna certification capstone project exploring subscriber churn prediction, customer segmentation, revenue-at-risk estimation, and policy-assisted customer support using a reproducible synthetic Tata Play dataset.
+An IIT Patna certification capstone demonstrating a small, reproducible Python workflow for subscriber data preparation, churn prediction, customer segmentation, revenue-at-risk estimation, and policy-assisted support.
 
-> **Project status:** The repository is under final rubric-alignment work. The implementation and generated artifacts are being verified against the assignment before submission. Do not interpret the current checkpoint as a claim that every rubric requirement is complete.
+The project uses synthetic data and an offline mock LLM. It is an academic prototype, not a production customer-support system.
 
 ## Project scope
 
-The project is organized into four parts:
-
-| Part | Area | Purpose |
+| Part | Area | What it does |
 |---|---|---|
-| A | Data foundation | Inspect, clean, transform, and store subscriber, recharge, and plan data; support business analysis with SQLite and SQL. |
-| B | Churn prediction | Build leakage-aware features, train classification models, and evaluate subscriber churn risk. |
-| C | Segmentation and retention | Group subscribers, profile segments, and estimate revenue exposure to churn. |
-| D | Support copilot | Classify support tickets, extract structured ticket details, retrieve relevant policy information, and prepare retention recommendations. |
+| A | Data foundation | Inspects and cleans CSV data, creates a SQLite database, and runs business queries. |
+| B | Churn prediction | Builds leakage-aware features and compares Logistic Regression and Random Forest classifiers. |
+| C | Segmentation and retention | Applies K-means clustering, profiles subscriber groups, predicts next-cycle recharge amounts, and estimates revenue at risk. |
+| D | Support copilot | Classifies tickets, extracts structured fields, evaluates policy-grounded answers, and generates retention briefs. |
 
 ## Repository structure
 
 ```text
 .
 ├── data/
-│   ├── raw/                 # Generated source datasets and policy documents
+│   ├── raw/                 # Generated source datasets
 │   ├── clean/               # Cleaned datasets
-│   └── tataplay.db          # SQLite database
-├── outputs/                 # Model files, evaluation results, and generated reports
+│   ├── policies/            # Policy text used by the support copilot
+│   └── tataplay.db          # SQLite database created by Part A
+├── outputs/                 # Models, scores, evaluations, and reports
 ├── src/
 │   ├── part_a.py
 │   ├── part_b.py
@@ -39,34 +38,26 @@ The project is organized into four parts:
 └── README.md
 ```
 
-The exact files produced by a run depend on the current implementation and available optional dependencies. See the output inventory below and the final verification report for the submission's authoritative artifact list.
-
 ## Requirements
 
 - Python 3.12 recommended
 - Git
 - pip
-- The packages listed in `requirements.txt`
+- Packages listed in `requirements.txt`
 
-Use a virtual environment to isolate project dependencies.
+Use a virtual environment so project dependencies remain isolated.
 
 ## Setup and execution
 
 ### Windows PowerShell
 
 ```powershell
-# Create and activate a virtual environment
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-
-# Install dependencies
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 
-# Generate the synthetic input data
 python generate_data.py
-
-# Run the complete pipeline
 python -m src.main
 ```
 
@@ -82,7 +73,9 @@ python generate_data.py
 python -m src.main
 ```
 
-### Run an individual part
+Run commands from the repository root. The main script executes Parts A–D in order and returns a non-zero exit status if a part fails.
+
+To run one part independently:
 
 ```bash
 python -m src.part_a
@@ -91,122 +84,136 @@ python -m src.part_c
 python -m src.part_d
 ```
 
-Run commands from the repository root.
+Run Parts A, B, and C before Part D because Part D consumes the full-population churn scores produced by Part C.
 
 ## Part A — Data foundation
 
-Part A establishes the data layer used by the subsequent analysis:
+Part A:
 
-- Subscriber, recharge, and plan data inspection and cleaning.
-- Handling of missing, duplicate, inconsistent, and invalid values according to the implemented cleaning rules.
-- Persistence of cleaned data and a SQLite database.
-- SQL-based business analysis.
+- Inspects subscriber, recharge, and plan data, and imports ticket records into SQLite.
+- Removes duplicate or empty subscriber identifiers.
+- Normalizes city, age, payment-mode, auto-renew, and recharge-status values.
+- Writes cleaned subscriber and recharge CSV files.
+- Creates a SQLite database containing subscribers, recharges, and tickets.
+- Creates the business-analysis views used by the SQL queries.
 
-Expected data artifacts include:
+Invalid age and payment-mode values are written as blanks so downstream preprocessing can treat them as missing values. SQLite insertion failures stop the database build rather than being silently ignored.
+
+**Recharge referential-integrity note (verified dataset):** The cleaned database contains 2,400 subscriber rows and 12,995 distinct recharge rows. Ten recharge rows reference subscriber IDs `TP09000`–`TP09009`, which are absent from the cleaned subscriber table. These rows remain in the recharge table. Q4 starts from the subscriber table and uses a `LEFT JOIN`, so it includes subscribers with zero linked recharges but excludes those 10 orphan recharge rows from its numerator. The verified Q4 result is 2,400 subscribers, 12,985 linked recharges, and an average of 5.41 recharges per subscriber. This is a finding about the generated dataset; the query was left unchanged because it measures recharges associated with the cleaned subscriber population.
+
+Key outputs:
 
 - `data/clean/subscribers.csv`
 - `data/clean/recharges.csv`
 - `data/clean/plans.csv`
 - `data/tataplay.db`
-- `sql/queries.sql`
-
-The final verification report should be used to confirm that each assignment-specific cleaning rule and required SQL query has been satisfied.
 
 ## Part B — Churn prediction
 
-Part B develops a supervised learning workflow to estimate subscriber churn risk.
+Part B builds subscriber-level features using the observation window from 1 October 2025 through 31 March 2026.
 
-The workflow covers feature preparation, exclusion of target-leakage fields, model training, and held-out evaluation. Model-selection procedures and threshold selection should be interpreted according to the final verified implementation.
+It compares Logistic Regression and Random Forest models. Preprocessing is included in scikit-learn pipelines, model selection uses validation data, and the classification threshold is selected without using the held-out test set.
 
-Expected artifacts include:
+Key outputs:
 
 - `outputs/churn_model.joblib`
+- `outputs/label_encoders.joblib`
 - `outputs/test_scores.csv`
 
-Additional model and preprocessing artifacts may be generated by the pipeline.
+The test-score file is a held-out evaluation artifact. It is not a complete list of subscriber scores; Part C combines these scores with model predictions for the remaining subscribers before producing its full-population retention output.
 
 ## Part C — Segmentation and revenue at risk
 
-Part C uses subscriber and recharge characteristics to explore customer segments and prioritize retention activity.
+Part C:
 
-The analysis includes feature scaling, clustering, segment profiling, churn-risk information, and revenue-at-risk calculations. The final report should identify the exact clustering and regression experiments completed and distinguish them from any assignment requirements that remain incomplete.
+- Scales tenure, viewing hours, and monthly recharge features for K-means.
+- Selects the cluster count using silhouette scores.
+- Profiles the resulting subscriber segments.
+- Predicts next-cycle recharge amount using Ridge regression.
+- Estimates revenue at risk from churn probability and predicted next-cycle recharge.
 
-Expected artifacts include:
+The regression target is `next_cycle_recharge_inr`; current `monthly_recharge_inr` is an input feature. Only records with an observed next-cycle target are used to train the regression model. A held-out split produces MAE and R² metrics before the final scoring model is refit on all eligible records.
+
+For subscribers who have already churned, the predicted next-cycle recharge is a counterfactual estimate. It is not observed revenue.
+
+Key outputs:
 
 - `outputs/segments.csv`
 - `outputs/retention_priority.csv`
+- `outputs/next_recharge_model_metrics.json`
 - `outputs/kmeans_model.joblib`
 - `outputs/scaler.joblib`
+- `outputs/ridge_model.joblib`
+- `outputs/ridge_scaler.joblib`
+- `outputs/ridge_imputation_values.joblib`
+
+`retention_priority.csv` contains a churn probability for each subscriber and is the source used by Part D to choose retention-brief candidates. The observed churn label is not used to select those candidates.
 
 ## Part D — Support copilot
 
-Part D focuses on customer-support automation and policy-grounded retention assistance:
+Part D demonstrates four support workflows:
 
-1. **Ticket classification** — assign support tickets to the supported categories: `billing`, `signal`, `plan_change`, and `cancellation`.
-2. **Structured extraction** — extract ticket and subscriber information, urgency, and refund intent into structured fields.
-3. **Validation and error handling** — validate generated data and preserve failures for review rather than treating failed requests as valid classifications.
-4. **Policy retrieval** — retrieve relevant information from the supplied policy documents and evaluate answerable and unanswerable questions.
-5. **Retention recommendations** — prepare subscriber-specific actions with traceable policy sources.
+1. **Ticket classification:** assign a ticket to `billing`, `signal`, `plan_change`, or `cancellation`.
+2. **Structured extraction:** extract subscriber ID, category, urgency, and refund intent.
+3. **Policy evaluation:** check answerable and unanswerable questions against the supplied policy text.
+4. **Retention briefs:** generate concise actions with a policy source reference for the 15 subscribers with the highest model-predicted churn probabilities.
 
-### Retrieval implementation
+Unrecognized classifications and invalid extraction responses are preserved as explicit errors instead of being silently converted to a billing result. The mock client also retries rate-limit responses and extraction validation failures.
 
-The project has a local lexical/TF-IDF-style retrieval fallback. ChromaDB and sentence-transformers are optional only if installed and explicitly enabled by the implementation. The active retrieval backend and its evaluation results must be confirmed from the final run; this README does not assume that an optional vector backend is active.
+Key outputs include:
 
-### Current checkpoint observations
+- `outputs/ticket_classifications.json`
+- `outputs/rag_evaluation.json`
+- `outputs/retention_briefs.json`
 
-At the checkpoint preceding final repairs:
+The project uses a deterministic local mock LLM. It does not make live model calls or represent a production LLM integration. The policy evaluation is a small synthetic test set and should not be interpreted as a general measure of real-world RAG quality.
 
-- 150 ticket records were processed, but some classification calls encountered mock rate-limit errors.
-- The retrieval evaluation artifact contained 16 evaluated questions, with 14 correct overall (12 answerable and 4 unanswerable).
-- Three retention briefs were present in the generated JSON artifact.
+**Retrieval fallback note:** Part D attempts ChromaDB retrieval and can optionally load the `all-MiniLM-L6-v2` model through `sentence-transformers`. When ChromaDB is unavailable, vector search is inactive and the mock policy-answer path falls back to lexical sentence matching over the context supplied with the request, using query-term overlap with inverse-document-frequency-style weighting. If `sentence-transformers` is unavailable, the optional MiniLM model is not loaded. A successful run with these warnings verifies the fallback workflow, not the ChromaDB/MiniLM vector-retrieval path or its ranking quality.
 
-These are checkpoint observations, **not final submission claims**. The final run and verification report supersede them.
+## SQL queries
 
-The assignment's expected Part D deliverables include:
+The SQL file contains queries and views for subscriber churn, revenue, recharge activity, retention groups, and ticket-category distribution. Part A creates the SQLite tables required by these queries, including the ticket table.
 
-- `outputs/ticket_classification.csv`
-- `outputs/ticket_extractions.jsonl`
-- `outputs/rag_eval.csv`
-- `outputs/retention_briefs.jsonl`
-
-Confirm their presence, schemas, and record counts after running the final pipeline.
-
-## Testing and verification
-
-Run the test suite from the repository root:
+To inspect the database manually:
 
 ```bash
-python -m pytest tests/ -v
+python -c "import sqlite3; c=sqlite3.connect('data/tataplay.db'); print(c.execute('SELECT name, type FROM sqlite_master WHERE type IN (''table'',''view'') ORDER BY type, name').fetchall()); c.close()"
 ```
 
-Run the complete pipeline:
+## Verification
+
+Run the lightweight regression checks from the repository root:
 
 ```bash
-python -m src.main
+python -m unittest discover -s tests -v
 ```
 
-Before submission, verify:
+These tests use Python's standard `unittest` framework and do not require pytest.
 
-- Every required artifact exists at the exact assignment-specified path.
-- Output schemas and record counts match the assignment.
-- Subscriber and ticket identifiers are valid and unique where required.
-- Missing values, duplicate records, invalid categories, and failed LLM calls are accounted for.
-- Model evaluation and retrieval metrics are calculated from the intended evaluation data.
-- Supplied assignment files remain unchanged if the assignment requires them to be preserved.
-- The final verification report records each requirement as **PASS**, **FAIL**, or **NOT VERIFIED**.
+**Local verification record (6 December 2026; Python 3.12.7):** the latest reported local run passed all 7 regression tests, and `python -m src.main` completed Parts A–D. That run emitted optional-dependency warnings because ChromaDB and `sentence-transformers` were unavailable; the retrieval limitation and fallback behavior are documented above. This is a local verification record, not a CI result.
+
+After running the pipeline, check that:
+
+- The main command completes successfully.
+- The subscriber and recharge clean files are created.
+- The SQLite database contains the expected tables and views.
+- Part B produces held-out test scores.
+- Part C produces a probability and retention-priority row for every subscriber.
+- The regression metrics file reports held-out MAE and R².
+- Part D records classification and extraction failures explicitly.
+- Retention briefs are selected by predicted risk, not by the observed churn label.
+
+If a required input or model output is missing, the relevant part should stop with an error rather than silently inventing a substitute.
 
 ## Limitations
 
-- The project uses synthetic data; its results should not be treated as estimates of real Tata Play business performance.
-- A mock LLM is not equivalent to a production language model or a live customer-support integration.
-- Retrieval quality depends on the selected retrieval backend and the supplied policy corpus.
-- Churn probabilities and revenue-at-risk estimates depend on the available features, observation window, and modelling assumptions.
-- Clustering describes patterns in the generated dataset; it does not establish causal customer behaviour.
+- All subscriber, recharge, ticket, and policy examples are synthetic.
+- The mock LLM is deterministic and does not behave like a general-purpose language model.
+- The policy evaluation dataset is small. Answerable questions are tested with their expected policy document supplied as context, so this measures grounded answer matching rather than end-to-end retrieval ranking.
+- Churn and recharge predictions depend on the generated data and modelling assumptions.
+- Clusters describe patterns in this dataset; they do not prove causal customer behaviour.
+- This project is an academic demonstration, not a deployed Tata Play service.
 
-## Submission repository
+## Repository
 
-The project is maintained on the `main` branch:
-
-https://github.com/Muneer148/tata-play-retention-support-copilot
-
-Refer to the final verification report and the assignment specification as the source of truth for submission completeness.
+[GitHub: Muneer148/tata-play-retention-support-copilot](https://github.com/Muneer148/tata-play-retention-support-copilot)

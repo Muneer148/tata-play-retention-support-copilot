@@ -87,7 +87,8 @@ def main():
     print("Check the outputs/ directory for results.")
     print("Check the sql/ directory for SQL queries and database.")
     print("Check the data/clean/ directory for cleaned datasets.")
+    return success
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(0 if main() else 1)

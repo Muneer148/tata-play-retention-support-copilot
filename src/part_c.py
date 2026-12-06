@@ -7,6 +7,8 @@ from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import silhouette_score
 from sklearn.linear_model import Ridge
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_absolute_error, r2_score
 import joblib
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -192,45 +194,80 @@ def profile_clusters(df):
 
 
 def train_next_recharge_model(df):
-    """Train Ridge regression model for next recharge prediction using non-churned subscribers."""
-    # Use only non-churned subscribers for training
-    non_churned = df[df["churned"] == 0].copy()
+    """Train and evaluate a Ridge model for next-cycle recharge amount.
 
-    if len(non_churned) == 0:
-        raise ValueError("No non-churned subscribers available for training")
+    The target is next_cycle_recharge_inr, which is only observed for
+    subscribers who remained active. Current monthly recharge is an input
+    feature, not the target. A held-out split is used for an honest metric;
+    the final model is then refit on all eligible rows for scoring.
+    """
+    target = "next_cycle_recharge_inr"
+    if target not in df.columns:
+        raise ValueError(f"Required regression target '{target}' is missing")
 
-    # Features for recharge prediction
-    features = ["tenure_months", "hours_watched_per_week", "monthly_recharge_inr",
-                "add_on_count", "hd_hours_per_week", "sports_hours_per_week",
-                "channels_watched", "support_calls_90d"]
-    # Only use features that exist
-    features = [f for f in features if f in df.columns]
+    features = [
+        "tenure_months", "hours_watched_per_week", "monthly_recharge_inr",
+        "add_on_count", "hd_hours_per_week", "sports_hours_per_week",
+        "channels_watched", "support_calls_90d"
+    ]
+    features = [feature for feature in features if feature in df.columns]
+    if not features:
+        raise ValueError("No usable features available for next-recharge model")
 
-    X = non_churned[features].copy()
-    y = non_churned["monthly_recharge_inr"].copy()
+    eligible = df.loc[df[target].notna()].copy()
+    if "churned" in eligible.columns:
+        eligible = eligible.loc[eligible["churned"] == 0].copy()
+    if len(eligible) < 10:
+        raise ValueError("At least 10 eligible next-cycle recharge records are required")
 
-    # Handle missing values
-    X = X.fillna(X.median())
-    y = y.fillna(y.median())
+    X = eligible[features].apply(pd.to_numeric, errors="coerce")
+    y = pd.to_numeric(eligible[target], errors="coerce")
+    valid = y.notna()
+    X, y = X.loc[valid], y.loc[valid]
 
-    # Standardize features
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.20, random_state=42
+    )
+
+    # Evaluate on a held-out set using training-only imputation/scaling.
+    evaluation_medians = X_train.median().fillna(0)
+    X_train_eval = X_train.fillna(evaluation_medians)
+    X_test_eval = X_test.fillna(evaluation_medians)
+    evaluation_scaler = StandardScaler()
+    X_train_scaled = evaluation_scaler.fit_transform(X_train_eval)
+    X_test_scaled = evaluation_scaler.transform(X_test_eval)
+    evaluation_model = Ridge(alpha=1.0)
+    evaluation_model.fit(X_train_scaled, y_train)
+    test_predictions = evaluation_model.predict(X_test_scaled)
+
+    metrics = {
+        "target": target,
+        "training_rows": int(len(X_train)),
+        "test_rows": int(len(X_test)),
+        "mae": float(mean_absolute_error(y_test, test_predictions)),
+        "r2": float(r2_score(y_test, test_predictions)) if len(y_test) > 1 else None,
+        "note": "Held-out metrics; final scoring model is refit on all eligible rows."
+    }
+
+    # Refit the scoring model on all eligible observations.
+    imputation_values = X.median().fillna(0)
+    X_all = X.fillna(imputation_values)
     scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
+    X_all_scaled = scaler.fit_transform(X_all)
+    model = Ridge(alpha=1.0)
+    model.fit(X_all_scaled, y)
 
-    # Train Ridge regression
-    ridge = Ridge(alpha=1.0, random_state=42)
-    ridge.fit(X_scaled, y)
-
-    return ridge, scaler, features
+    return model, scaler, features, imputation_values.to_dict(), metrics
 
 
-def predict_next_recharge(df, ridge_model, scaler, features):
-    """Predict next recharge amount for all subscribers."""
+def predict_next_recharge(df, ridge_model, scaler, features, imputation_values):
+    """Predict potential next-cycle recharge amount for every subscriber."""
     df = df.copy()
-    X = df[features].copy()
-    X = X.fillna(X.median())
+    X = df[features].apply(pd.to_numeric, errors="coerce")
+    X = X.fillna(pd.Series(imputation_values))
     X_scaled = scaler.transform(X)
-    df["predicted_next_recharge_inr"] = ridge_model.predict(X_scaled)
+    # For churned subscribers this is a counterfactual estimate, not observed revenue.
+    df["predicted_next_recharge_inr"] = np.maximum(ridge_model.predict(X_scaled), 0)
     return df
 
 
@@ -238,14 +275,14 @@ def revenue_at_risk(df, profiles):
     """Estimate revenue at risk using churn probability and predicted next recharge."""
     risk_df = df.copy()
 
-    # Use churn probability from Part B (test_scores.csv) if available
-    # Otherwise use cluster-level churn rate
-    if "churn_probability" in df.columns:
-        risk_df["churn_probability"] = risk_df["churn_probability"]
-    else:
-        # Fallback to cluster-level churn rate
-        cluster_churn = df.groupby("cluster")["churned"].mean()
-        risk_df["churn_probability"] = risk_df["cluster"].map(cluster_churn)
+    # Retention prioritization must use model probabilities, never observed
+    # churn labels or cluster-level historical churn rates as a substitute.
+    if "churn_probability" not in risk_df.columns:
+        raise ValueError("Model churn probabilities are required before estimating revenue at risk")
+    probabilities = pd.to_numeric(risk_df["churn_probability"], errors="coerce")
+    if probabilities.isna().any() or not probabilities.between(0, 1).all():
+        raise ValueError("Every subscriber must have a valid churn probability between 0 and 1")
+    risk_df["churn_probability"] = probabilities
 
     # Use predicted next recharge
     if "predicted_next_recharge_inr" not in risk_df.columns:
@@ -299,16 +336,21 @@ def part_c_run():
     try:
         churn_model, test_scores, label_encoders = load_part_b_outputs()
         print(f"Loaded Part B outputs: {len(test_scores)} test scores")
-        # Merge test scores (churn probabilities) into subscriber data
-        df = df.merge(test_scores[["subscriber_id", "churn_probability"]], on="subscriber_id", how="left")
-        # For subscribers not in test set, use churn_model to predict
+        # Merge held-out test scores without allowing duplicate subscriber rows.
+        if test_scores["subscriber_id"].duplicated().any():
+            raise ValueError("Duplicate subscriber IDs in Part B test_scores.csv")
+        df = df.merge(
+            test_scores[["subscriber_id", "churn_probability"]],
+            on="subscriber_id",
+            how="left",
+            validate="one_to_one"
+        )
+        # Predict probabilities for subscribers not present in the held-out test file.
         test_subs = set(test_scores["subscriber_id"])
         train_subs = df[~df["subscriber_id"].isin(test_subs)]
         if len(train_subs) > 0:
             # Generate churn probabilities for training subscribers using the trained model
-            # The label_encoders is actually the fitted preprocessor from Part B
-            preprocessor = label_encoders
-            # Get the feature columns used during training (from the model's preprocessor)
+            # Get the feature columns used during training from the fitted model.
             # The logistic regression model has a preprocessor step
             lr_model = churn_model
             # Prepare features for training subscribers using the same feature engineering
@@ -323,6 +365,13 @@ def part_c_run():
     except Exception as e:
         print(f"Warning: Could not load Part B outputs or generate probabilities: {e}")
         test_scores = pd.DataFrame()
+
+    if "churn_probability" not in df.columns:
+        raise ValueError("Part B did not provide churn probabilities; cannot calculate retention risk")
+    probabilities = pd.to_numeric(df["churn_probability"], errors="coerce")
+    if probabilities.isna().any() or not probabilities.between(0, 1).all():
+        raise ValueError("Part C could not produce a valid churn probability for every subscriber")
+    df["churn_probability"] = probabilities
 
     # Prepare features
     print("\n--- Feature Preparation ---")
@@ -350,10 +399,15 @@ def part_c_run():
               f"hours={p['avg_hours_watched']:.1f}/wk, "
               f"churn={p['churn_rate']:.1f}%")
 
-    # Train next recharge prediction model
+    # Train and evaluate next-cycle recharge prediction model
     print("\n--- Next Recharge Prediction Model ---")
-    ridge_model, ridge_scaler, ridge_features = train_next_recharge_model(df)
-    df = predict_next_recharge(df, ridge_model, ridge_scaler, ridge_features)
+    ridge_model, ridge_scaler, ridge_features, ridge_imputation_values, regression_metrics = train_next_recharge_model(df)
+    df = predict_next_recharge(df, ridge_model, ridge_scaler, ridge_features, ridge_imputation_values)
+    metrics_path = os.path.join(OUTPUT_DIR, "next_recharge_model_metrics.json")
+    import json
+    with open(metrics_path, "w", encoding="utf-8") as metrics_file:
+        json.dump(regression_metrics, metrics_file, indent=2)
+    print(f"Held-out MAE: INR {regression_metrics['mae']:.2f}; R2: {regression_metrics['r2']}")
     print(f"Trained Ridge regression model with features: {ridge_features}")
 
     # Revenue at risk
@@ -387,6 +441,7 @@ def part_c_run():
     joblib.dump(scaler, os.path.join(OUTPUT_DIR, "scaler.joblib"))
     joblib.dump(ridge_model, os.path.join(OUTPUT_DIR, "ridge_model.joblib"))
     joblib.dump(ridge_scaler, os.path.join(OUTPUT_DIR, "ridge_scaler.joblib"))
+    joblib.dump(ridge_imputation_values, os.path.join(OUTPUT_DIR, "ridge_imputation_values.joblib"))
 
     print("\n" + "=" * 60)
     print("Part C complete.")
