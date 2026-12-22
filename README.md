@@ -1,5 +1,14 @@
 # Tata Play Subscriber Retention & Support Copilot
 
+## At a glance
+
+- **Type:** Academic capstone using synthetic subscriber data.
+- **Workflow:** ETL and SQLite → churn modelling → segmentation and revenue-at-risk → policy-assisted support.
+- **Run:** Install dependencies, run `python generate_data.py`, then `python -m src.main` from the repository root.
+- **Verify:** `python -m unittest discover -s tests -v`.
+- **Scope:** The support copilot uses a deterministic mock LLM; optional vector retrieval is not required for the fallback workflow.
+
+
 An IIT Patna certification capstone demonstrating a small, reproducible Python workflow for subscriber data preparation, churn prediction, customer segmentation, revenue-at-risk estimation, and policy-assisted support.
 
 The project uses synthetic data and an offline mock LLM. It is an academic prototype, not a production customer-support system.
